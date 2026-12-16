@@ -516,8 +516,7 @@ EXPORT_SYMBOL_GPL(uintr_kern_notify);
 make O=build -j16 && sudo make O=build modules_install install
 # 重启后
 cat /proc/sys/kernel/uintr_isig_mode
-echo 0 | sudo tee /proc/sys/kernel/uintr_isig_mode
-echo 1 | sudo tee /proc/sys/kernel/uintr_isig_mode
+echo 1 > /proc/sys/kernel/uintr_isig_mode
 ```
 
 运行后查看日志

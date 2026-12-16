@@ -31,9 +31,39 @@ vector 高58位能用吗？不能，因为这是硬件自动读取内存中 UPID
 senduipi index 参数为UITTE的下标，该指令到UITTE中找到对应接收方的 UPID 地址，然后置 UPID.PIR[UV] = 1。
 
 UITTE如何创建？依赖uintr_register_sender(uintr_fd, flag)系统调用创建。
-uintr_fd 参数是接收方创建（通过intr_create_fd(vector, flag)），然后传递给接收方的（可以通过父子进程传递，socket发送等方式）。
+uintr_fd 参数是接收方创建（通过intr_create_fd(vector, flag)），然后传递给发送方的（可以通过父子进程传递，socket发送等方式）。
 
 对于内核而言，可以通过 PID 找到接收方的 Task struct。UPID地址为 task_struct->uintr_receiver->uintr_upid_ctx->upid。
+
+## 用户态中断可以注册多少个接收方
+
+UINTR 手册规定 `IA32_UINTR_MISC` MSR bits 31:0 = UITTSZ为UITT 表大小
+
+#define MSR_IA32_UINTR_MISC  0x988  /* 39:32-UINV, 31:0-UITTSZ */
+
+硬件层面允许的最大表项数理论上是 2³² 项
+
+Linux代码中实现方式是为UITT表项最大为256
+
+```c
+#define UINTR_MAX_UITT_NR 256
+uitt = kzalloc(sizeof(*uitt) * UINTR_MAX_UITT_NR, GFP_KERNEL);
+```
+
+每项 16 字节 × 256 = 4096 字节 = 恰好一页
+
+因为uitt_ctx 表存在mm_context_t中，所以是进程拥有，线程共享的256个表项。
+```c
+// arch/x86/include/asm/mmu.h:60
+struct mm_context_t {
+    ...
+    struct uintr_uitt_ctx *uitt_ctx;   // 挂在 mm 上
+};
+```
+
+扩大表项的难点在于
+
+1. KPTI 兼容性 ：UITT 基址是线性地址，硬件按当前 CR3 翻译。开了 KPTI 跑用户态时内核映射不在页表里，这张内核里分配的表就访问不到了。源码里`/* TODO: Replace UITT allocation with KPTI compatible memory allocator */` 指的就是这个，扩大表只是把这个未解决问题放大。
 
 # TAIC的做法参考
 
@@ -50,3 +80,11 @@ uintr_fd 参数是接收方创建（通过intr_create_fd(vector, flag)），然�
 发送用户态中断：当 CPU 正在运行用户态任务，且被唤醒的任务与正在运行的任务处于同一个地址空间且都运行在用户态时，TAIC 需要直接发送用户态中断，让 CPU 能够直接在用户态进行响应，完成任务切换，减少特权级切换的开
 销。论文在 rocket-chip 软核[89] 上实现了与用户态中断相关的控制寄存器（uepc、ustatus、ucause、utvec 等）以及 uret 指令。TAIC 在内部维护了一个 usip 寄存器并与 CPU 的 mip 寄存器的 USIP 位相连，实现了 RISC-V 的 N 扩展。当需要发送用户态中断时，TAIC 只需将 ssip 寄存器置为 1，USIP 位将被拉高，CPU 跳转至用户
 态的中断向量寄存器 utvec 指向的位置，保存被打断任务的寄存器现场，从 TAIC中取出被唤醒的任务标识并执行任务。
+
+总结: TAIC实现了RISCV N拓展以向用户态程序发送用户态中断。用户态中断用于打断目标任务执行流，中断上下文不传递接收方信息。接收方信息依赖TAIC接口提供。
+
+# ReL4的做法参考
+
+![alt text](./images/IPCItems.png)
+
+使用用户态中断打断执行流，然后通过共享缓冲区交换任务信息。
